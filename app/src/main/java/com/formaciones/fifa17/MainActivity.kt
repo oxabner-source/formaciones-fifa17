@@ -310,22 +310,9 @@ fun FormacionTab(rows: List<Row>, edited: Set<Int>, onSet: (Int, String, String)
             options = posList.map { posLabel(it) }
         ) { i -> onSet(idx, "position$slot", posIds[posList[i]].toString()) }
 
-        val opts = insFor(posName)
-        InsBlock(key1, row.l(key1), opts) { onSet(idx, key1, it.toString()) }
-
-        Spacer(Modifier.height(8.dp))
-        Text("$key2 (número)", fontSize = 12.sp, color = Color.Gray)
-        OutlinedTextField(
-            value = row[key2] ?: "0",
-            onValueChange = { v ->
-                val n = v.toLongOrNull()
-                if (v.isEmpty()) onSet(idx, key2, "0")
-                else if (n != null) onSet(idx, key2, n.toString())
-            },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
+        val opts = listOf(Ins(0, "Ninguna")) + insFor(posName)
+        InsSelector(key1, row.l(key1), opts) { onSet(idx, key1, it.toString()) }
+        InsSelector(key2, row.l(key2), opts) { onSet(idx, key2, it.toString()) }
         Spacer(Modifier.height(24.dp))
     }
 }
@@ -355,6 +342,13 @@ fun InsBlock(label: String, value: Long, opts: List<Ins>, onChange: (Long) -> Un
             Text("Bits sin nombre: $other (se conservan)", fontSize = 12.sp, color = Color.Gray)
         }
     }
+}
+
+@Composable
+fun InsSelector(label: String, value: Long, opts: List<Ins>, onChange: (Long) -> Unit) {
+    val cur = opts.firstOrNull { it.code == value }
+    val text = if (cur != null) "${cur.name} (${cur.code})" else "Combinación ($value)"
+    Selector(label, text, opts.map { "${it.name} (${it.code})" }) { i -> onChange(opts[i].code) }
 }
 
 @Composable
