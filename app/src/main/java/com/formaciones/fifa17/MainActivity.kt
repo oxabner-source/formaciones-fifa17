@@ -43,17 +43,24 @@ data class Tactic(
     val linea: Int = 0
 )
 
-val base433 = listOf(
-    Slot("GK", 0.5f, 0.015f),
-    Slot("LB", 0.1f, 0.25f), Slot("CB", 0.35f, 0.2f),
-    Slot("CB", 0.65f, 0.2f), Slot("RB", 0.9f, 0.25f),
-    Slot("CDM", 0.5f, 0.38f), Slot("CM", 0.3f, 0.5f), Slot("CM", 0.7f, 0.5f),
-    Slot("LW", 0.15f, 0.75f), Slot("ST", 0.5f, 0.8f), Slot("RW", 0.85f, 0.75f)
+val posIds = linkedMapOf(
+    "GK" to 0, "SW" to 1, "RWB" to 2, "RB" to 3, "RCB" to 4, "CB" to 5,
+    "LCB" to 6, "LB" to 7, "LWB" to 8, "RDM" to 9, "CDM" to 10, "LDM" to 11,
+    "RM" to 12, "RCM" to 13, "CM" to 14, "LCM" to 15, "LM" to 16, "RAM" to 17,
+    "CAM" to 18, "LAM" to 19, "RF" to 20, "CF" to 21, "LF" to 22, "RW" to 23,
+    "RS" to 24, "ST" to 25, "LS" to 26, "LW" to 27
 )
 
-val posList = listOf(
-    "GK", "RB", "CB", "LB", "RWB", "LWB", "CDM", "CM",
-    "CAM", "RM", "LM", "RW", "LW", "CF", "ST"
+val posList = posIds.keys.toList()
+
+fun posLabel(p: String): String = "$p (${posIds[p]})"
+
+val base433 = listOf(
+    Slot("GK", 0.5f, 0.015f),
+    Slot("LB", 0.1f, 0.25f), Slot("LCB", 0.35f, 0.2f),
+    Slot("RCB", 0.65f, 0.2f), Slot("RB", 0.9f, 0.25f),
+    Slot("CDM", 0.5f, 0.38f), Slot("LCM", 0.3f, 0.5f), Slot("RCM", 0.7f, 0.5f),
+    Slot("LW", 0.15f, 0.75f), Slot("ST", 0.5f, 0.8f), Slot("RW", 0.85f, 0.75f)
 )
 
 val insCb = listOf(Ins(1, "Join The Attack"), Ins(16, "Neither"), Ins(2, "Play As Striker"))
@@ -88,19 +95,19 @@ val insSt = listOf(
 fun insFor(pos: String): List<Ins> {
     val none = listOf(Ins(0, "Ninguna"))
     return none + when (pos) {
-        "CB" -> insCb
+        "SW", "CB", "RCB", "LCB" -> insCb
         "LB", "RB", "LWB", "RWB" -> insFb
-        "CDM" -> insCdm
-        "CM" -> insCm
-        "CAM" -> insCam
+        "CDM", "RDM", "LDM" -> insCdm
+        "CM", "RCM", "LCM" -> insCm
+        "CAM", "RAM", "LAM" -> insCam
         "LM", "RM", "LW", "RW" -> insWide
-        "ST", "CF" -> insSt
+        "ST", "CF", "RF", "LF", "RS", "LS" -> insSt
         else -> emptyList()
     }
 }
 
 val posOpciones = listOf("Organizado", "Forma libre")
-val lineaOpciones = listOf("Cubrir", "Presionar", "Replegar")
+val lineaOpciones = listOf("Cubrir", "Fuera de juego")
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -159,7 +166,7 @@ fun FormacionTab(slots: List<Slot>, onChange: (List<Slot>) -> Unit) {
             }
         }
         Spacer(Modifier.height(12.dp))
-        Text("Slot $sel · ${s.pos}", fontSize = 16.sp)
+        Text("Slot $sel · ${posLabel(s.pos)}", fontSize = 16.sp)
 
         Text("offset${sel}x: " + "%.6f".format(Locale.US, s.x))
         Slider(
@@ -175,9 +182,9 @@ fun FormacionTab(slots: List<Slot>, onChange: (List<Slot>) -> Unit) {
         )
 
         Selector(
-            label = "position",
-            current = s.pos,
-            options = posList
+            label = "position${sel}",
+            current = posLabel(s.pos),
+            options = posList.map { posLabel(it) }
         ) { i -> update(s.copy(pos = posList[i], i1 = 0, i2 = 0)) }
 
         if (opciones.size > 1) {
