@@ -1,13 +1,17 @@
 package com.formaciones.fifa17
 
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -15,33 +19,61 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
 
-data class Slot(
-    val pos: String,
-    val x: Float,
-    val y: Float,
-    val i1: Int = 0,
-    val i2: Int = 0
-)
+// ---------- Tabla ----------
 
-data class Ins(val code: Int, val name: String)
+typealias Row = Map<String, String>
 
-data class Tactic(
-    val velocidad: Int = 39,
-    val pasesPlan: Int = 39,
-    val posPlan: Int = 0,
-    val pasesCrear: Int = 34,
-    val centros: Int = 74,
-    val tiros: Int = 34,
-    val posCrear: Int = 1,
-    val presion: Int = 58,
-    val agresividad: Int = 50,
-    val anchura: Int = 64,
-    val linea: Int = 0
-)
+class Table(val cols: List<String>, val rows: List<Row>)
+
+fun parseTable(text: String): Table? {
+    val lines = text.lines().filter { it.isNotBlank() }
+    if (lines.size < 2) return null
+    val delim = if (lines[0].contains('\t')) '\t' else ';'
+    val head = lines[0].split(delim).map { it.trim() }
+    val rows = lines.drop(1).mapNotNull { l ->
+        val c = l.split(delim)
+        if (c.size < head.size) null
+        else head.indices.associate { i -> head[i] to c[i].trim().replace(',', '.') }
+    }
+    if (!head.contains("formationid") || rows.isEmpty()) return null
+    return Table(head, rows)
+}
+
+fun outValue(v: String): String =
+    if (Regex("-?\\d+\\.\\d+").matches(v)) v.replace('.', ',') else v
+
+fun buildBytes(cols: List<String>, rows: List<Row>): ByteArray {
+    val sb = StringBuilder()
+    sb.append(cols.joinToString("\t")).append("\r\n")
+    for (r in rows) {
+        sb.append(cols.joinToString("\t") { outValue(r[it] ?: "") }).append("\r\n")
+    }
+    val bom = byteArrayOf(0xFF.toByte(), 0xFE.toByte())
+    return bom + sb.toString().toByteArray(Charsets.UTF_16LE)
+}
+
+fun decodeBytes(b: ByteArray): String {
+    if (b.size >= 2 && b[0] == 0xFF.toByte() && b[1] == 0xFE.toByte())
+        return String(b, 2, b.size - 2, Charsets.UTF_16LE)
+    if (b.size >= 2 && b[0] == 0xFE.toByte() && b[1] == 0xFF.toByte())
+        return String(b, 2, b.size - 2, Charsets.UTF_16BE)
+    return String(b, Charsets.UTF_8)
+}
+
+fun Row.f(k: String): Float = this[k]?.toFloatOrNull() ?: 0f
+fun Row.l(k: String): Long = this[k]?.toLongOrNull() ?: 0L
+fun Row.i(k: String): Int = this[k]?.toIntOrNull() ?: 0
+
+fun fmt(v: Float): String =
+    String.format(Locale.US, "%.4f", v).trimEnd('0').trimEnd('.')
+
+// ---------- Posiciones e instrucciones ----------
 
 val posIds = linkedMapOf(
     "GK" to 0, "SW" to 1, "RWB" to 2, "RB" to 3, "RCB" to 4, "CB" to 5,
@@ -50,18 +82,12 @@ val posIds = linkedMapOf(
     "CAM" to 18, "LAM" to 19, "RF" to 20, "CF" to 21, "LF" to 22, "RW" to 23,
     "RS" to 24, "ST" to 25, "LS" to 26, "LW" to 27
 )
-
 val posList = posIds.keys.toList()
+val posNames = posIds.entries.associate { it.value to it.key }
 
 fun posLabel(p: String): String = "$p (${posIds[p]})"
 
-val base433 = listOf(
-    Slot("GK", 0.5f, 0.015f),
-    Slot("LB", 0.1f, 0.25f), Slot("LCB", 0.35f, 0.2f),
-    Slot("RCB", 0.65f, 0.2f), Slot("RB", 0.9f, 0.25f),
-    Slot("CDM", 0.5f, 0.38f), Slot("LCM", 0.3f, 0.5f), Slot("RCM", 0.7f, 0.5f),
-    Slot("LW", 0.15f, 0.75f), Slot("ST", 0.5f, 0.8f), Slot("RW", 0.85f, 0.75f)
-)
+data class Ins(val code: Long, val name: String)
 
 val insCb = listOf(Ins(1, "Join The Attack"), Ins(16, "Neither"), Ins(2, "Play As Striker"))
 val insFb = listOf(Ins(4, "Always Overlap"), Ins(8, "Mixed Attack"), Ins(16, "Stay Back"))
@@ -92,22 +118,37 @@ val insSt = listOf(
     Ins(67108864, "Target Man"), Ins(2097152, "False Nine")
 )
 
-fun insFor(pos: String): List<Ins> {
-    val none = listOf(Ins(0, "Ninguna"))
-    return none + when (pos) {
-        "SW", "CB", "RCB", "LCB" -> insCb
-        "LB", "RB", "LWB", "RWB" -> insFb
-        "CDM", "RDM", "LDM" -> insCdm
-        "CM", "RCM", "LCM" -> insCm
-        "CAM", "RAM", "LAM" -> insCam
-        "LM", "RM", "LW", "RW" -> insWide
-        "ST", "CF", "RF", "LF", "RS", "LS" -> insSt
-        else -> emptyList()
-    }
+fun insFor(pos: String): List<Ins> = when (pos) {
+    "SW", "CB", "RCB", "LCB" -> insCb
+    "LB", "RB", "LWB", "RWB" -> insFb
+    "CDM", "RDM", "LDM" -> insCdm
+    "CM", "RCM", "LCM" -> insCm
+    "CAM", "RAM", "LAM" -> insCam
+    "LM", "RM", "LW", "RW" -> insWide
+    "ST", "CF", "RF", "LF", "RS", "LS" -> insSt
+    else -> emptyList()
 }
+
+// ---------- Táctica ----------
+
+data class Tactic(
+    val velocidad: Int = 39,
+    val pasesPlan: Int = 39,
+    val posPlan: Int = 0,
+    val pasesCrear: Int = 34,
+    val centros: Int = 74,
+    val tiros: Int = 34,
+    val posCrear: Int = 1,
+    val presion: Int = 58,
+    val agresividad: Int = 50,
+    val anchura: Int = 64,
+    val linea: Int = 0
+)
 
 val posOpciones = listOf("Organizado", "Forma libre")
 val lineaOpciones = listOf("Cubrir", "Fuera de juego")
+
+// ---------- App ----------
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -118,93 +159,235 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun App() {
+    val ctx = LocalContext.current
+    val base = remember { parseTable(BASE_TABLE)!! }
     var tab by remember { mutableIntStateOf(0) }
-    var slots by remember { mutableStateOf(base433) }
+    var cols by remember { mutableStateOf(base.cols) }
+    var rows by remember { mutableStateOf(base.rows) }
+    var edited by remember { mutableStateOf(setOf<Int>()) }
     var tactic by remember { mutableStateOf(Tactic()) }
+    var msg by remember { mutableStateOf("") }
+    var onlyEdited by remember { mutableStateOf(false) }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            try {
+                val bytes = ctx.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+                val t = parseTable(decodeBytes(bytes))
+                if (t == null) {
+                    msg = "No pude leer el archivo."
+                } else {
+                    cols = t.cols
+                    rows = t.rows
+                    edited = emptySet()
+                    msg = "Importadas ${t.rows.size} filas."
+                }
+            } catch (e: Exception) {
+                msg = "Error al importar: ${e.message}"
+            }
+        }
+    }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri: Uri? ->
+        if (uri != null) {
+            try {
+                val list = if (onlyEdited) rows.filterIndexed { i, _ -> i in edited } else rows
+                ctx.contentResolver.openOutputStream(uri)!!.use { it.write(buildBytes(cols, list)) }
+                msg = "Exportadas ${list.size} filas."
+            } catch (e: Exception) {
+                msg = "Error al exportar: ${e.message}"
+            }
+        }
+    }
+
+    val onSet: (Int, String, String) -> Unit = { i, k, v ->
+        rows = rows.toMutableList().also { list -> list[i] = list[i] + (k to v) }
+        edited = edited + i
+    }
 
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         TabRow(selectedTabIndex = tab) {
             Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Formación") })
             Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Táctica") })
+            Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Archivo") })
         }
-        if (tab == 0) {
-            FormacionTab(slots) { slots = it }
-        } else {
-            TacticaTab(tactic) { tactic = it }
+        when (tab) {
+            0 -> FormacionTab(rows, edited, onSet)
+            1 -> TacticaTab(tactic) { tactic = it }
+            else -> ArchivoTab(
+                total = rows.size,
+                editedCount = edited.size,
+                msg = msg,
+                onImport = { importLauncher.launch(arrayOf("*/*")) },
+                onExportAll = {
+                    onlyEdited = false
+                    exportLauncher.launch("formations.txt")
+                },
+                onExportEdited = {
+                    if (edited.isEmpty()) {
+                        msg = "Todavía no has editado ninguna formación."
+                    } else {
+                        onlyEdited = true
+                        exportLauncher.launch("formations_editadas.txt")
+                    }
+                }
+            )
         }
     }
 }
 
 @Composable
-fun FormacionTab(slots: List<Slot>, onChange: (List<Slot>) -> Unit) {
-    var sel by remember { mutableIntStateOf(0) }
-    val s = slots[sel]
-    val opciones = insFor(s.pos)
+fun FormacionTab(rows: List<Row>, edited: Set<Int>, onSet: (Int, String, String) -> Unit) {
+    val gen = rows.indices.filter { rows[it]["teamid"] == "-1" }
+    var selIdx by remember { mutableIntStateOf(gen.firstOrNull() ?: 0) }
+    var slot by remember { mutableIntStateOf(0) }
+    val idx = if (selIdx in gen) selIdx else (gen.firstOrNull() ?: 0)
+    val row = rows[idx]
 
-    fun update(n: Slot) {
-        onChange(slots.toMutableList().also { it[sel] = n })
+    fun label(i: Int): String {
+        val r = rows[i]
+        val mark = if (i in edited) " ✎" else ""
+        return "${r["formationid"]} · ${r["formationname"]} · ofensiva ${r["offensiverating"]}$mark"
     }
+
+    val posId = row.i("position$slot")
+    val posName = posNames[posId] ?: "?"
+    val key1 = "playerinstruction${slot}_1"
+    val key2 = "playerinstruction${slot}_2"
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)
     ) {
-        Text("Formación 4-3-3", fontSize = 18.sp)
+        Selector(
+            label = "Formación",
+            current = label(idx),
+            options = gen.map { label(it) }
+        ) { i ->
+            selIdx = gen[i]
+            slot = 0
+        }
         Spacer(Modifier.height(8.dp))
         Box(Modifier.fillMaxWidth().aspectRatio(0.8f).background(Color(0xFF2E7D32))) {
             BoxWithConstraints(Modifier.fillMaxSize().padding(18.dp)) {
-                slots.forEachIndexed { i, p ->
+                for (i in 0..10) {
+                    val x = row.f("offset${i}x")
+                    val y = row.f("offset${i}y")
                     Box(
                         Modifier
-                            .offset(maxWidth * p.x - 16.dp, maxHeight * (1f - p.y) - 16.dp)
+                            .offset(maxWidth * x - 16.dp, maxHeight * (1f - y) - 16.dp)
                             .size(32.dp)
                             .clip(CircleShape)
-                            .background(if (i == sel) Color.Yellow else Color.White)
-                            .clickable { sel = i },
+                            .background(if (i == slot) Color.Yellow else Color.White)
+                            .clickable { slot = i },
                         contentAlignment = Alignment.Center
                     ) { Text("$i", fontSize = 12.sp, color = Color.Black) }
                 }
             }
         }
         Spacer(Modifier.height(12.dp))
-        Text("Slot $sel · ${posLabel(s.pos)}", fontSize = 16.sp)
+        Text("Slot $slot · $posName ($posId)", fontSize = 16.sp)
 
-        Text("offset${sel}x: " + "%.6f".format(Locale.US, s.x))
+        Text("offset${slot}x: " + fmt(row.f("offset${slot}x")))
         Slider(
-            value = s.x,
-            onValueChange = { update(s.copy(x = it)) },
+            value = row.f("offset${slot}x").coerceIn(0f, 0.999999f),
+            onValueChange = { onSet(idx, "offset${slot}x", fmt(it)) },
             valueRange = 0f..0.999999f
         )
-        Text("offset${sel}y: " + "%.6f".format(Locale.US, s.y))
+        Text("offset${slot}y: " + fmt(row.f("offset${slot}y")))
         Slider(
-            value = s.y,
-            onValueChange = { update(s.copy(y = it)) },
+            value = row.f("offset${slot}y").coerceIn(0f, 0.999999f),
+            onValueChange = { onSet(idx, "offset${slot}y", fmt(it)) },
             valueRange = 0f..0.999999f
         )
 
         Selector(
-            label = "position${sel}",
-            current = posLabel(s.pos),
+            label = "position$slot",
+            current = posLabel(posName),
             options = posList.map { posLabel(it) }
-        ) { i -> update(s.copy(pos = posList[i], i1 = 0, i2 = 0)) }
+        ) { i -> onSet(idx, "position$slot", posIds[posList[i]].toString()) }
 
-        if (opciones.size > 1) {
-            val cur1 = opciones.firstOrNull { it.code == s.i1 } ?: opciones[0]
-            val cur2 = opciones.firstOrNull { it.code == s.i2 } ?: opciones[0]
-            Selector(
-                label = "playerinstruction${sel}_1",
-                current = "${cur1.name} (${cur1.code})",
-                options = opciones.map { "${it.name} (${it.code})" }
-            ) { i -> update(s.copy(i1 = opciones[i].code)) }
-            Selector(
-                label = "playerinstruction${sel}_2",
-                current = "${cur2.name} (${cur2.code})",
-                options = opciones.map { "${it.name} (${it.code})" }
-            ) { i -> update(s.copy(i2 = opciones[i].code)) }
-        } else {
-            Spacer(Modifier.height(8.dp))
-            Text("Esta posición no tiene instrucciones.", fontSize = 13.sp, color = Color.Gray)
-        }
+        val opts = insFor(posName)
+        InsBlock(key1, row.l(key1), opts) { onSet(idx, key1, it.toString()) }
+
+        Spacer(Modifier.height(8.dp))
+        Text("$key2 (número)", fontSize = 12.sp, color = Color.Gray)
+        OutlinedTextField(
+            value = row[key2] ?: "0",
+            onValueChange = { v ->
+                val n = v.toLongOrNull()
+                if (v.isEmpty()) onSet(idx, key2, "0")
+                else if (n != null) onSet(idx, key2, n.toString())
+            },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+fun InsBlock(label: String, value: Long, opts: List<Ins>, onChange: (Long) -> Unit) {
+    val known = opts.fold(0L) { a, o -> a or o.code }
+    val other = value and known.inv()
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+        Text("$label = $value", fontSize = 12.sp, color = Color.Gray)
+        if (opts.isEmpty()) {
+            Text("Esta posición no tiene instrucciones con nombre.", fontSize = 13.sp, color = Color.Gray)
+        }
+        opts.forEach { o ->
+            Row(
+                Modifier.fillMaxWidth().clickable { onChange(value xor o.code) },
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Checkbox(
+                    checked = (value and o.code) != 0L,
+                    onCheckedChange = { onChange(value xor o.code) }
+                )
+                Text("${o.name} (${o.code})", fontSize = 14.sp)
+            }
+        }
+        if (other != 0L) {
+            Text("Bits sin nombre: $other (se conservan)", fontSize = 12.sp, color = Color.Gray)
+        }
+    }
+}
+
+@Composable
+fun ArchivoTab(
+    total: Int,
+    editedCount: Int,
+    msg: String,
+    onImport: () -> Unit,
+    onExportAll: () -> Unit,
+    onExportEdited: () -> Unit
+) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)
+    ) {
+        Text("Tabla cargada", fontSize = 18.sp)
+        Spacer(Modifier.height(4.dp))
+        Text("Filas: $total · Formaciones editadas: $editedCount", fontSize = 14.sp)
+        Spacer(Modifier.height(16.dp))
+        Text(
+            "Importa tu formations.txt exportado de RDBM para trabajar con la tabla completa. " +
+                "Al exportar, el archivo sale con el mismo formato (UTF-16, tabuladores, decimales con coma).",
+            fontSize = 13.sp, color = Color.Gray
+        )
+        Spacer(Modifier.height(16.dp))
+        Button(onClick = onImport, modifier = Modifier.fillMaxWidth()) { Text("Importar tabla") }
+        Spacer(Modifier.height(8.dp))
+        Button(onClick = onExportAll, modifier = Modifier.fillMaxWidth()) { Text("Exportar tabla completa") }
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(onClick = onExportEdited, modifier = Modifier.fillMaxWidth()) {
+            Text("Exportar solo las editadas")
+        }
+        Spacer(Modifier.height(16.dp))
+        if (msg.isNotEmpty()) Text(msg, fontSize = 14.sp)
     }
 }
 
