@@ -168,6 +168,7 @@ fun App() {
     var tactic by remember { mutableStateOf(Tactic()) }
     var msg by remember { mutableStateOf("") }
     var onlyEdited by remember { mutableStateOf(false) }
+    var selIdx by remember { mutableIntStateOf(0) }
 
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -209,15 +210,53 @@ fun App() {
         edited = edited + i
     }
 
+    val gen = rows.indices.filter { rows[it]["teamid"] == "-1" }
+    val curIdx = if (selIdx in gen) selIdx else (gen.firstOrNull() ?: 0)
+
+    val onDuplicate: (Int) -> Unit = { i ->
+        val newId = (rows.maxOfOrNull { it.i("formationid") } ?: 0) + 1
+        val copy = rows[i] + mapOf(
+            "formationid" to newId.toString(),
+            "relativeformationid" to newId.toString()
+        )
+        val newIdx = rows.size
+        rows = rows + listOf(copy)
+        edited = edited + newIdx
+        selIdx = newIdx
+        msg = "Formación duplicada con id $newId."
+    }
+
+    val onRestore: (Int) -> Unit = { i ->
+        val b = base.rows.firstOrNull {
+            it["formationid"] == rows[i]["formationid"] && it["teamid"] == "-1"
+        }
+        if (b != null) {
+            rows = rows.toMutableList().also { l -> l[i] = b }
+            edited = edited - i
+        }
+    }
+
+    val onApply: (Style) -> Unit = { st ->
+        rows = rows.toMutableList().also { l -> l[curIdx] = applyStyle(l[curIdx], st) }
+        edited = edited + curIdx
+        tactic = st.tactic
+        msg = "Estilo ${st.name} aplicado."
+    }
+
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         TabRow(selectedTabIndex = tab) {
             Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Formación") })
             Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Táctica") })
-            Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Archivo") })
+            Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Estilos") })
+            Tab(selected = tab == 3, onClick = { tab = 3 }, text = { Text("Archivo") })
         }
         when (tab) {
-            0 -> FormacionTab(rows, edited, onSet)
+            0 -> FormacionTab(rows, edited, selIdx, { selIdx = it }, onSet, onDuplicate, onRestore)
             1 -> TacticaTab(tactic) { tactic = it }
+            2 -> EstilosTab(
+                current = "${rows[curIdx]["formationid"]} · ${rows[curIdx]["formationname"]}",
+                onApply = onApply
+            )
             else -> ArchivoTab(
                 total = rows.size,
                 editedCount = edited.size,
@@ -241,9 +280,16 @@ fun App() {
 }
 
 @Composable
-fun FormacionTab(rows: List<Row>, edited: Set<Int>, onSet: (Int, String, String) -> Unit) {
+fun FormacionTab(
+    rows: List<Row>,
+    edited: Set<Int>,
+    selIdx: Int,
+    onSelIdx: (Int) -> Unit,
+    onSet: (Int, String, String) -> Unit,
+    onDuplicate: (Int) -> Unit,
+    onRestore: (Int) -> Unit
+) {
     val gen = rows.indices.filter { rows[it]["teamid"] == "-1" }
-    var selIdx by remember { mutableIntStateOf(gen.firstOrNull() ?: 0) }
     var slot by remember { mutableIntStateOf(0) }
     val idx = if (selIdx in gen) selIdx else (gen.firstOrNull() ?: 0)
     val row = rows[idx]
@@ -267,7 +313,7 @@ fun FormacionTab(rows: List<Row>, edited: Set<Int>, onSet: (Int, String, String)
             current = label(idx),
             options = gen.map { label(it) }
         ) { i ->
-            selIdx = gen[i]
+            onSelIdx(gen[i])
             slot = 0
         }
         Spacer(Modifier.height(8.dp))
@@ -310,9 +356,19 @@ fun FormacionTab(rows: List<Row>, edited: Set<Int>, onSet: (Int, String, String)
             options = posList.map { posLabel(it) }
         ) { i -> onSet(idx, "position$slot", posIds[posList[i]].toString()) }
 
-        val opts = listOf(Ins(0, "Ninguna")) + insFor(posName)
+        val opts = insFor(posName)
         InsSelector(key1, row.l(key1), opts) { onSet(idx, key1, it.toString()) }
         InsSelector(key2, row.l(key2), opts) { onSet(idx, key2, it.toString()) }
+
+        Spacer(Modifier.height(16.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { onDuplicate(idx) }, modifier = Modifier.weight(1f)) {
+                Text("Duplicar como nueva", fontSize = 13.sp)
+            }
+            OutlinedButton(onClick = { onRestore(idx) }, modifier = Modifier.weight(1f)) {
+                Text("Restaurar original", fontSize = 13.sp)
+            }
+        }
         Spacer(Modifier.height(24.dp))
     }
 }
@@ -346,9 +402,168 @@ fun InsBlock(label: String, value: Long, opts: List<Ins>, onChange: (Long) -> Un
 
 @Composable
 fun InsSelector(label: String, value: Long, opts: List<Ins>, onChange: (Long) -> Unit) {
-    val cur = opts.firstOrNull { it.code == value }
-    val text = if (cur != null) "${cur.name} (${cur.code})" else "Combinación ($value)"
-    Selector(label, text, opts.map { "${it.name} (${it.code})" }) { i -> onChange(opts[i].code) }
+    var open by remember { mutableStateOf(false) }
+    val known = opts.fold(0L) { a, o -> a or o.code }
+    val other = value and known.inv()
+    val names = opts.filter { (value and it.code) != 0L }.map { it.name }.toMutableList()
+    if (other != 0L) names.add("otros $other")
+    val text = if (value == 0L) "Ninguna (0)" else names.joinToString(" + ") + " = $value"
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+        Text(label, fontSize = 12.sp, color = Color.Gray)
+        Box {
+            OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) {
+                Text(text, maxLines = 3, fontSize = 13.sp)
+            }
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                DropdownMenuItem(text = { Text("Ninguna (0)") }, onClick = { onChange(0L) })
+                opts.forEach { o ->
+                    val on = (value and o.code) != 0L
+                    DropdownMenuItem(
+                        text = { Text((if (on) "✓ " else "     ") + "${o.name} (${o.code})") },
+                        onClick = { onChange(value xor o.code) }
+                    )
+                }
+                DropdownMenuItem(text = { Text("Cerrar") }, onClick = { open = false })
+            }
+        }
+    }
+}
+
+// ---------- Estilos de juego ----------
+
+data class Style(
+    val name: String,
+    val desc: String,
+    val tactic: Tactic,
+    val shiftDef: Float,
+    val shiftMid: Float,
+    val shiftAtt: Float,
+    val widen: Float,
+    val ins: Map<String, Long>
+)
+
+val estilos = listOf(
+    Style(
+        "Tiki-taka",
+        "Posesión corta, línea alta y presión tras pérdida.",
+        Tactic(40, 15, 0, 15, 20, 30, 0, 70, 45, 45, 1),
+        0.04f, 0.03f, 0f, 0.9f,
+        mapOf(
+            "cb" to 16L, "fb" to 8L, "cdm" to 288L, "cm" to 134220032L,
+            "cam" to 43008L, "wide" to 4360192L, "st" to 2392072L
+        )
+    ),
+    Style(
+        "Contraataque vertical",
+        "Bloque medio-bajo y salida rápida hacia el área rival.",
+        Tactic(75, 70, 1, 70, 50, 60, 1, 35, 55, 55, 0),
+        -0.06f, -0.04f, 0.02f, 1f,
+        mapOf(
+            "cb" to 16L, "fb" to 16L, "cdm" to 48L, "cm" to 134220288L,
+            "cam" to 75776L, "wide" to 1640448L, "st" to 34635776L
+        )
+    ),
+    Style(
+        "Gegenpressing",
+        "Presión alta y agresiva para robar cerca del área rival.",
+        Tactic(65, 40, 0, 45, 35, 45, 0, 90, 80, 60, 1),
+        0.06f, 0.05f, 0.02f, 1f,
+        mapOf(
+            "cb" to 16L, "fb" to 8L, "cdm" to 544L, "cm" to 10752L,
+            "cam" to 43008L, "wide" to 2394112L, "st" to 8650760L
+        )
+    ),
+    Style(
+        "Juego por bandas",
+        "Laterales altos, mucha amplitud y centros al área.",
+        Tactic(55, 50, 1, 40, 90, 50, 1, 50, 50, 90, 0),
+        0f, 0f, 0.03f, 1.15f,
+        mapOf(
+            "cb" to 16L, "fb" to 4L, "cdm" to 80L, "cm" to 134220032L,
+            "cam" to 43008L, "wide" to 1607680L, "st" to 100696064L
+        )
+    ),
+    Style(
+        "Catenaccio moderno",
+        "Bloque bajo, líneas juntas y defensa muy ordenada.",
+        Tactic(30, 45, 0, 30, 40, 35, 0, 25, 55, 40, 0),
+        -0.08f, -0.06f, -0.04f, 0.9f,
+        mapOf(
+            "cb" to 16L, "fb" to 16L, "cdm" to 144L, "cm" to 134219792L,
+            "cam" to 134236160L, "wide" to 2641920L, "st" to 33554472L
+        )
+    ),
+    Style(
+        "Falso nueve fluido",
+        "Sin referencia fija arriba y mucha movilidad entre líneas.",
+        Tactic(45, 25, 1, 25, 25, 40, 1, 65, 50, 50, 1),
+        0.03f, 0.03f, -0.02f, 1f,
+        mapOf(
+            "cb" to 16L, "fb" to 8L, "cdm" to 288L, "cm" to 9728L,
+            "cam" to 41984L, "wide" to 2262016L, "st" to 18907136L
+        )
+    )
+)
+
+fun groupOf(p: String): String = when (p) {
+    "SW", "CB", "RCB", "LCB" -> "cb"
+    "LB", "RB", "LWB", "RWB" -> "fb"
+    "CDM", "RDM", "LDM" -> "cdm"
+    "CM", "RCM", "LCM" -> "cm"
+    "CAM", "RAM", "LAM" -> "cam"
+    "LM", "RM", "LW", "RW" -> "wide"
+    else -> "st"
+}
+
+fun applyStyle(r: Row, st: Style): Row {
+    val m = r.toMutableMap()
+    for (s in 1..10) {
+        val pid = r.i("position$s")
+        val name = posNames[pid] ?: continue
+        val shift = when {
+            pid in 1..8 -> st.shiftDef
+            pid in 9..19 -> st.shiftMid
+            else -> st.shiftAtt
+        }
+        val x = 0.5f + (r.f("offset${s}x") - 0.5f) * st.widen
+        val y = r.f("offset${s}y") + shift
+        m["offset${s}x"] = fmt(x.coerceIn(0.02f, 0.98f))
+        m["offset${s}y"] = fmt(y.coerceIn(0.03f, 0.97f))
+        val v = st.ins[groupOf(name)]
+        if (v != null) m["playerinstruction${s}_1"] = v.toString()
+    }
+    return m
+}
+
+@Composable
+fun EstilosTab(current: String, onApply: (Style) -> Unit) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)
+    ) {
+        Text("Estilos de juego", fontSize = 18.sp)
+        Spacer(Modifier.height(4.dp))
+        Text("Formación seleccionada: $current", fontSize = 14.sp)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "Al aplicar un estilo se ajustan los offsets, las instrucciones de jugador y los " +
+                "ajustes de táctica. Si no te gusta, usa Restaurar original en la pestaña Formación.",
+            fontSize = 13.sp, color = Color.Gray
+        )
+        Spacer(Modifier.height(12.dp))
+        estilos.forEach { st ->
+            Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                Column(Modifier.padding(12.dp)) {
+                    Text(st.name, fontSize = 16.sp)
+                    Text(st.desc, fontSize = 13.sp, color = Color.Gray)
+                    Spacer(Modifier.height(8.dp))
+                    Button(onClick = { onApply(st) }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Aplicar a la formación")
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
 }
 
 @Composable
